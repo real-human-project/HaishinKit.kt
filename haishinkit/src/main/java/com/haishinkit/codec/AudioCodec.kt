@@ -61,13 +61,17 @@ class AudioCodec : Codec() {
     var aacProfile = DEFAULT_AAC_PROFILE
     override var inputMimeType = MediaFormat.MIMETYPE_AUDIO_RAW
     override var outputMimeType = MediaFormat.MIMETYPE_AUDIO_AAC
-    private var buffer = AudioCodecBuffer()
+    private val buffer = AudioCodecBuffer()
+    private val renderResult = AudioCodecBuffer.RenderResult()
     private val inputIndices = java.util.ArrayDeque<Int>()
 
     @Synchronized
-    fun append(byteBuffer: ByteBuffer) {
+    fun append(
+        byteBuffer: ByteBuffer,
+        presentationTimeUs: Long,
+    ) {
         if (!isRunning.get()) return
-        buffer.append(byteBuffer)
+        buffer.append(byteBuffer, presentationTimeUs)
         drainInputs()
     }
 
@@ -109,6 +113,11 @@ class AudioCodec : Codec() {
             }
         }
 
+    override fun configure(codec: MediaCodec) {
+        buffer.start()
+        super.configure(codec)
+    }
+
     override fun onDisposed() {
         synchronized(this) {
             inputIndices.clear()
@@ -124,9 +133,9 @@ class AudioCodec : Codec() {
                 val index = inputIndices.peekFirst()
                 val input = encoder.getInputBuffer(index) ?: return
                 input.clear()
-                val count = buffer.render(input) ?: return
+                if (!buffer.render(input, renderResult, false)) return
                 inputIndices.removeFirst()
-                encoder.queueInputBuffer(index, 0, count, buffer.presentationTimestamp, 0)
+                encoder.queueInputBuffer(index, 0, renderResult.size, renderResult.presentationTimeUs, 0)
             }
         } catch (cause: IllegalStateException) {
             Log.w(TAG, cause)
