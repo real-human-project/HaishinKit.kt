@@ -1,0 +1,4 @@
+jdk:
+  - openjdk17
+install:
+  - ./gradlew :haishinkit:publishToMavenLocal :rtmp:publishToMavenLocal --no-daemon
