@@ -14,4 +14,12 @@ class RtmpUriTests : TestCase() {
         assertEquals(uri.tcUrl, "rtmp://localhost/live")
         assertEquals(uri.streamName, "live")
     }
+
+    @Test
+    fun legQueryBelongsToPublishNameNotConnectionUrl() {
+        val leg = "43240192-1a64-49a5-84b1-85d4870fa4cd"
+        val uri = RtmpUri("rtmp://localhost/live/key?leg=$leg".toUri())
+        assertEquals("key?leg=$leg", uri.streamName)
+        assertEquals("rtmp://localhost/live", uri.tcUrl)
+    }
 }
