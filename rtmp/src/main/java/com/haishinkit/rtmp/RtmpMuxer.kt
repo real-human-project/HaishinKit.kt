@@ -260,6 +260,8 @@ internal class RtmpMuxer(
                         streamID = stream.id
                         compositeTime = 0
                     },
+                    info.presentationTimeUs,
+                    keyframe,
                 )
                 stream.frameCount.incrementAndGet()
                 videoTimestamp += video.timestamp * 1000L
@@ -336,6 +338,8 @@ internal class RtmpMuxer(
                         this.timestamp = timestamp
                         compositeTime = 0
                     },
+                    info.presentationTimeUs,
+                    keyframe,
                 )
                 stream.frameCount.incrementAndGet()
                 videoTimestamp += video.timestamp * 1000L
@@ -373,6 +377,7 @@ internal class RtmpMuxer(
                         this.timestamp = timestamp
                         streamID = stream.id
                     },
+                    info.presentationTimeUs,
                 )
                 audioTimestamp += audio.timestamp * 1000L
                 return true

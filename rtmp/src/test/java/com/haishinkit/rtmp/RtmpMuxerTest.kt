@@ -48,6 +48,26 @@ class RtmpMuxerTest {
     }
 
     @Test
+    fun recordingOutputOwnsExactBodiesAndRawPtsBeforeChunking() {
+        val stream = RtmpStream(RuntimeEnvironment.getApplication(), RtmpConnection())
+        val messages = mutableListOf<RtmpEncodedMessage>()
+        stream.encodedOutput = { messages.add(it) }
+        val data = byteArrayOf(0x11, 0x22, 0x33)
+        val info = MediaCodec.BufferInfo().apply { set(0, data.size, 1_000_000, 0) }
+        stream.muxer.onSampleOutput(MediaFormat.MIMETYPE_AUDIO_AAC, 0, info, ByteBuffer.wrap(data))
+        data.fill(0)
+        info.presentationTimeUs = 999_000
+        stream.muxer.onSampleOutput(MediaFormat.MIMETYPE_AUDIO_AAC, 0, info, ByteBuffer.wrap(data))
+        assertEquals(2, messages.size)
+        assertArrayEquals(byteArrayOf(0xaf.toByte(), 1, 0x11, 0x22, 0x33), messages[0].body)
+        assertEquals(8, messages[0].type)
+        assertEquals(1_000_000L, messages[0].presentationTimeUs)
+        assertEquals(999_000L, messages[1].presentationTimeUs)
+        assertEquals(0, messages[1].timestampDelta)
+        stream.dispose()
+    }
+
+    @Test
     fun backwardAacTimestampsPreserveFramingAndBase() {
         assertBackwardTimestamps(MediaFormat.MIMETYPE_AUDIO_AAC)
     }

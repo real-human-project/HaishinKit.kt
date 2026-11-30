@@ -198,6 +198,11 @@ class RtmpStream(
      */
     var listener: Listener? = null
 
+    /** Set before connecting when a recording supplies the encoded media instead of this leg's codecs. */
+    var externalEncoding = false
+    /** Replaces socket output with an owned, serialized media body. */
+    var encodedOutput: ((RtmpEncodedMessage) -> Unit)? = null
+
     /**
      * Whether to request video during playback. Changes are sent to the server while playing.
      */
@@ -283,9 +288,11 @@ class RtmpStream(
                 }
 
                 ReadyState.PUBLISHING -> {
-                    mode = Codec.MODE_ENCODE
-                    startRunning()
-                    send("@setDataFrame", "onMetaData", toMetaData())
+                    if (!externalEncoding) {
+                        mode = Codec.MODE_ENCODE
+                        startRunning()
+                        send("@setDataFrame", "onMetaData", toMetaData())
+                    }
                 }
 
                 ReadyState.CLOSED -> {
@@ -311,6 +318,16 @@ class RtmpStream(
     internal val canReceiveCodedVideo: Boolean
         get() = videoConfigurationAccepted && mode == Codec.MODE_DECODE && videoCodec.isRunning.get()
 
+    private val encodedAudio by lazy { EncodedWireMessage(RtmpMessage.TYPE_AUDIO) }
+    private val encodedVideo by lazy { EncodedWireMessage(RtmpMessage.TYPE_VIDEO) }
+
+    private class EncodedWireMessage(type: Byte) : RtmpMessage(type) {
+        var body = EMPTY_BYTE_BUFFER.array()
+        override fun encode(buffer: ByteBuffer): RtmpMessage {
+            buffer.put(body)
+            return this
+        }
+    }
     private val dispatcher: EventDispatcher by lazy {
         EventDispatcher(this)
     }
@@ -331,8 +348,6 @@ class RtmpStream(
             connection.createStream(this)
         }
         addEventListener(Event.RTMP_STATUS, eventListener)
-        audioCodec.listener = muxer
-        videoCodec.listener = muxer
     }
 
     /**
@@ -473,6 +488,10 @@ class RtmpStream(
      * Removes the connection listener, stops media processing, and releases local stream resources.
      */
     override fun dispose() {
+        if (externalEncoding) {
+            connection.removeEventListener(Event.RTMP_STATUS, eventListener)
+            return
+        }
         connection.removeEventListener(Event.RTMP_STATUS, eventListener)
         stopRunning()
         super.dispose()
@@ -506,6 +525,36 @@ class RtmpStream(
         dispatcher.removeEventListener(type, listener, useCapture)
     }
 
+    /** Starts capture encoding independently of any RTMP connection. Keep this stream attached across legs. */
+    fun startEncoding(output: (RtmpEncodedMessage) -> Unit) {
+        check(!externalEncoding)
+        encodedOutput = output
+        mode = Codec.MODE_ENCODE
+        startRunning()
+    }
+
+    /** Stops accepting capture input, then waits for both codecs' output EOS before releasing them. */
+    fun drainEncoding() {
+        isRunning.set(false)
+        if (videoCodec.isRunning.get()) videoCodec.drain()
+        if (audioCodec.isRunning.get()) audioCodec.drain()
+        audioCodec.stopRunning()
+        videoCodec.stopRunning()
+    }
+
+    @Synchronized
+    fun writeEncoded(message: RtmpEncodedMessage, timestampDelta: Int) {
+        check(externalEncoding)
+        val raw = if (message.type == 9) encodedVideo else encodedAudio
+        raw.body = message.body
+        raw.length = message.body.size
+        raw.chunkStreamID = if (message.type == 9) RtmpChunk.VIDEO else RtmpChunk.AUDIO
+        raw.streamID = id
+        raw.timestamp = timestampDelta.coerceIn(0, 0xfffffe)
+        val chunk = if (message.configuration) RtmpChunk.ZERO else RtmpChunk.ONE
+        chunk.encode(connection.socket, raw)
+    }
+
     override fun startRunning() {
         if (isRunning.get()) return
         muxer.clear()
@@ -519,6 +568,7 @@ class RtmpStream(
 
     @Synchronized
     override fun stopRunning() {
+        if (externalEncoding) return
         super.stopRunning()
         pendingVpConfiguration = null
         videoCodec.options = videoSetting.options
@@ -651,8 +701,21 @@ class RtmpStream(
     internal fun doOutput(
         chunk: RtmpChunk,
         message: RtmpMessage,
+        presentationTimeUs: Long = 0,
+        keyframe: Boolean = false,
     ) {
-        chunk.encode(connection.socket, message)
+        val output = encodedOutput
+        if (output == null || message.type !in RtmpMessage.TYPE_AUDIO..RtmpMessage.TYPE_VIDEO) {
+            chunk.encode(connection.socket, message)
+            return
+        }
+        val payload = message.payload
+        payload.clear()
+        message.encode(payload)
+        payload.flip()
+        val body = ByteArray(payload.remaining())
+        payload.get(body)
+        output(RtmpEncodedMessage(message.type.toInt(), body, message.timestamp, presentationTimeUs, keyframe))
     }
 
     internal fun on() {

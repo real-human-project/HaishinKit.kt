@@ -10,6 +10,8 @@ import android.view.Surface
 import com.haishinkit.BuildConfig
 import com.haishinkit.lang.Running
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.properties.Delegates
 
@@ -170,6 +172,8 @@ abstract class Codec :
     // Never acquire this lock while holding the codec monitor. Worker-facing callbacks execute
     // under this lock instead, so producer attachment can still acquire the codec monitor.
     private val lifecycleLock = Any()
+    @Volatile
+    private var outputEnd: CountDownLatch? = null
 
     @Volatile
     private var outputFormat: MediaFormat? = null
@@ -241,6 +245,7 @@ abstract class Codec :
                 synchronized(this) {
                     backgroundHandler = null
                     outputFormat = null
+                    outputEnd = null
                 }
                 onDisposed()
             }
@@ -302,6 +307,21 @@ abstract class Codec :
         }
     }
 
+    fun drain() {
+        if (!isRunning.get()) return
+        val completion = CountDownLatch(1)
+        synchronized(lifecycleLock) {
+            check(outputEnd == null) { "Codec is already draining" }
+            outputEnd = completion
+            signalInputEndOfStream()
+        }
+        check(completion.await(30, TimeUnit.SECONDS)) { "Codec did not reach output end-of-stream" }
+    }
+
+    protected open fun signalInputEndOfStream() {
+        checkNotNull(codec).signalEndOfInputStream()
+    }
+
     override fun onOutputBufferAvailable(
         codec: MediaCodec,
         index: Int,
@@ -310,13 +330,17 @@ abstract class Codec :
         if (!isRunning.get() || codec !== this.codec) return@synchronized
         try {
             val buffer = codec.getOutputBuffer(index) ?: if (mode == MODE_DECODE && surface != null) ByteBuffer.allocate(0) else return@synchronized
-            if (listener?.onSampleOutput(outputMimeType, index, info, buffer) == true) {
+            if (info.size == 0 && info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                codec.releaseOutputBuffer(index, false)
+            } else if (listener?.onSampleOutput(outputMimeType, index, info, buffer) == true) {
                 codec.releaseOutputBuffer(index, false)
             }
         } catch (e: IllegalStateException) {
             if (BuildConfig.DEBUG) {
                 Log.w(TAG, "$index/${info.flags}", e)
             }
+        } finally {
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputEnd?.countDown()
         }
     }
 

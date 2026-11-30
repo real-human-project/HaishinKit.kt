@@ -64,13 +64,15 @@ class AudioCodec : Codec() {
     private val buffer = AudioCodecBuffer()
     private val renderResult = AudioCodecBuffer.RenderResult()
     private val inputIndices = java.util.ArrayDeque<Int>()
+    private var ending = false
+    private var inputEnded = false
 
     @Synchronized
     fun append(
         byteBuffer: ByteBuffer,
         presentationTimeUs: Long,
     ) {
-        if (!isRunning.get()) return
+        if (!isRunning.get() || ending) return
         buffer.append(byteBuffer, presentationTimeUs)
         drainInputs()
     }
@@ -114,6 +116,8 @@ class AudioCodec : Codec() {
         }
 
     override fun configure(codec: MediaCodec) {
+        ending = false
+        inputEnded = false
         buffer.start()
         super.configure(codec)
     }
@@ -125,15 +129,28 @@ class AudioCodec : Codec() {
         }
     }
 
+    @Synchronized
+    override fun signalInputEndOfStream() {
+        ending = true
+        drainInputs()
+    }
+
     private fun drainInputs() {
-        if (mode != MODE_ENCODE) return
+        if (mode != MODE_ENCODE || inputEnded) return
         try {
             val encoder = codec ?: return
             while (inputIndices.isNotEmpty()) {
                 val index = inputIndices.peekFirst()
                 val input = encoder.getInputBuffer(index) ?: return
                 input.clear()
-                if (!buffer.render(input, renderResult, false)) return
+                if (!buffer.render(input, renderResult, false)) {
+                    if (ending) {
+                        inputIndices.removeFirst()
+                        encoder.queueInputBuffer(index, 0, 0, renderResult.presentationTimeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputEnded = true
+                    }
+                    return
+                }
                 inputIndices.removeFirst()
                 encoder.queueInputBuffer(index, 0, renderResult.size, renderResult.presentationTimeUs, 0)
             }

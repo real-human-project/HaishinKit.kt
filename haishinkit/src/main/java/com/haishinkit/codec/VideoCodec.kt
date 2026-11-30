@@ -202,6 +202,11 @@ class VideoCodec(
         }
     }
 
+    override fun signalInputEndOfStream() {
+        pixelTransform.close()
+        super.signalInputEndOfStream()
+    }
+
     companion object {
         val DEFAULT_PROFILE_LEVEL = VideoCodecProfileLevel.H264_BASELINE_3_2
         const val DEFAULT_BIT_RATE = 640 * 1000
