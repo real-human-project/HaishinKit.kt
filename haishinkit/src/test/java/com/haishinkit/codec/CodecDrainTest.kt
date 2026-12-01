@@ -49,7 +49,7 @@ class CodecDrainTest {
         try {
             val stopped = draining.submit { owner.drain() }
             assertTrue(signalled.await(3, TimeUnit.SECONDS))
-            assertFalse(stopped.isDone)
+            assertThrows(java.util.concurrent.TimeoutException::class.java) { stopped.get(50, TimeUnit.MILLISECONDS) }
             assertTrue(owner.isRunning.get())
             finish.countDown()
             stopped.get(3, TimeUnit.SECONDS)
