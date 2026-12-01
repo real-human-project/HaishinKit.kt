@@ -528,6 +528,7 @@ class RtmpStream(
     /** Starts capture encoding independently of any RTMP connection. Keep this stream attached across legs. */
     fun startEncoding(output: (RtmpEncodedMessage) -> Unit) {
         check(!externalEncoding)
+        check(hasAudio && hasVideo) { "Capture sources are not attached" }
         encodedOutput = output
         mode = Codec.MODE_ENCODE
         startRunning()
@@ -536,10 +537,13 @@ class RtmpStream(
     /** Stops accepting capture input, then waits for both codecs' output EOS before releasing them. */
     fun drainEncoding() {
         isRunning.set(false)
-        if (videoCodec.isRunning.get()) videoCodec.drain()
-        if (audioCodec.isRunning.get()) audioCodec.drain()
-        audioCodec.stopRunning()
-        videoCodec.stopRunning()
+        try {
+            if (videoCodec.isRunning.get()) videoCodec.drain()
+            if (audioCodec.isRunning.get()) audioCodec.drain()
+        } finally {
+            audioCodec.stopRunning()
+            videoCodec.stopRunning()
+        }
     }
 
     @Synchronized

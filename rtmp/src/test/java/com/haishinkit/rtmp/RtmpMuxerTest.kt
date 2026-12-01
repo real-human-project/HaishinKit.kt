@@ -134,6 +134,56 @@ class RtmpMuxerTest {
     }
 
     @Test
+    fun encodingRejectsMissingCaptureSourcesAndCanStartAfterAttachment() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val mixer = com.haishinkit.media.MediaMixer(context)
+        val recording = RtmpStream(context, RtmpConnection())
+        mixer.registerOutput(recording)
+        try {
+            org.junit.Assert.assertThrows(IllegalStateException::class.java) { recording.startEncoding {} }
+            kotlinx.coroutines.runBlocking {
+                mixer.attachVideo(0, object : VideoSource {
+                    override var surface: Surface? = null
+                    override val videoSize = Size(16, 16)
+                    override val imageOrientation = com.haishinkit.graphics.ImageOrientation.UP
+                    override suspend fun open(mixer: com.haishinkit.media.MediaMixer) = Result.success(Unit)
+                    override suspend fun close() = Result.success(Unit)
+                }).getOrThrow()
+            }
+            org.junit.Assert.assertThrows(IllegalStateException::class.java) { recording.startEncoding {} }
+            kotlinx.coroutines.runBlocking {
+                mixer.attachAudio(0, object : com.haishinkit.media.source.AudioSource {
+                    override var isMuted = false
+                    override fun read(track: Int): com.haishinkit.media.MediaBuffer = error("No capture input in this test")
+                    override suspend fun open(mixer: com.haishinkit.media.MediaMixer) = Result.success(Unit)
+                    override suspend fun close() = Result.success(Unit)
+                }).getOrThrow()
+            }
+            recording.startEncoding {}
+            assertTrue(codecOf(recording, "audioCodec").isRunning.get())
+            assertTrue(codecOf(recording, "videoCodec").isRunning.get())
+        } finally { mixer.unregisterOutput(recording); recording.dispose(); mixer.dispose() }
+    }
+
+    @Test
+    fun interruptedDrainStopsCodecsAndCanBeRetried() {
+        val recording = RtmpStream(RuntimeEnvironment.getApplication(), RtmpConnection())
+        recording.hasAudio = true
+        recording.hasVideo = true
+        recording.startEncoding {}
+        try {
+            Thread.currentThread().interrupt()
+            org.junit.Assert.assertThrows(InterruptedException::class.java) { recording.drainEncoding() }
+            assertFalse(codecOf(recording, "audioCodec").isRunning.get())
+            assertFalse(codecOf(recording, "videoCodec").isRunning.get())
+            recording.drainEncoding()
+        } finally {
+            Thread.interrupted()
+            recording.dispose()
+        }
+    }
+
+    @Test
     fun backwardAacTimestampsPreserveFramingAndBase() {
         assertBackwardTimestamps(MediaFormat.MIMETYPE_AUDIO_AAC)
     }
@@ -172,6 +222,12 @@ class RtmpMuxerTest {
             )
         }
     }
+
+    private fun codecOf(stream: RtmpStream, name: String): com.haishinkit.codec.Codec =
+        com.haishinkit.stream.Stream::class.java.getDeclaredField("${name}\$delegate").let {
+            it.isAccessible = true
+            (it.get(stream) as Lazy<*>).value as com.haishinkit.codec.Codec
+        }
 
     private fun assertEncodedSamples(
         mime: String,

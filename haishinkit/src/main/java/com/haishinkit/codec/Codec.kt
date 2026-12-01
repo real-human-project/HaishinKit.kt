@@ -310,12 +310,18 @@ abstract class Codec :
     fun drain() {
         if (!isRunning.get()) return
         val completion = CountDownLatch(1)
-        synchronized(lifecycleLock) {
-            check(outputEnd == null) { "Codec is already draining" }
-            outputEnd = completion
-            signalInputEndOfStream()
+        try {
+            synchronized(lifecycleLock) {
+                check(outputEnd == null) { "Codec is already draining" }
+                outputEnd = completion
+                signalInputEndOfStream()
+            }
+            check(completion.await(30, TimeUnit.SECONDS)) { "Codec did not reach output end-of-stream" }
+        } finally {
+            synchronized(lifecycleLock) {
+                if (outputEnd === completion) outputEnd = null
+            }
         }
-        check(completion.await(30, TimeUnit.SECONDS)) { "Codec did not reach output end-of-stream" }
     }
 
     protected open fun signalInputEndOfStream() {

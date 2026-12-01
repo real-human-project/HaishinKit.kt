@@ -64,4 +64,25 @@ class CodecDrainTest {
             native.release()
         }
     }
+    @Test
+    fun failedInputEosDoesNotPoisonTheNextDrain() {
+        val native = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        var attempts = 0
+        val owner = object : Codec() {
+            override var codec: MediaCodec? = native
+            override var inputMimeType = MediaFormat.MIMETYPE_AUDIO_RAW
+            override var outputMimeType = MediaFormat.MIMETYPE_AUDIO_AAC
+            override fun createMediaFormat(mime: String) = MediaFormat.createAudioFormat(mime, 44100, 1)
+            override fun signalInputEndOfStream() {
+                if (++attempts == 1) throw IllegalStateException("input EOS failed")
+                onOutputBufferAvailable(native, 0, MediaCodec.BufferInfo().apply { flags = MediaCodec.BUFFER_FLAG_END_OF_STREAM })
+            }
+        }
+        owner.isRunning.set(true)
+        try {
+            assertEquals("input EOS failed", assertThrows(IllegalStateException::class.java) { owner.drain() }.message)
+            owner.drain()
+            assertEquals(2, attempts)
+        } finally { owner.stopRunning(); native.release() }
+    }
 }
