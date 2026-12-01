@@ -17,6 +17,8 @@ import com.haishinkit.screen.ScreenObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -65,6 +67,70 @@ class RtmpMuxerTest {
         assertEquals(999_000L, messages[1].presentationTimeUs)
         assertEquals(0, messages[1].timestampDelta)
         stream.dispose()
+    }
+
+    @Test
+    fun transportLegsDoNotReplaceOrStopRecordingNativeCodecs() {
+        fun codecDelegate(stream: RtmpStream, name: String): Lazy<*> =
+            com.haishinkit.stream.Stream::class.java.getDeclaredField("${name}\$delegate").let {
+                it.isAccessible = true
+                it.get(stream) as Lazy<*>
+            }
+        val recording = RtmpStream(RuntimeEnvironment.getApplication(), RtmpConnection())
+        var activeLeg: RtmpStream? = null
+        val messages = mutableListOf<RtmpEncodedMessage>()
+        recording.hasAudio = true
+        recording.hasVideo = true
+        try {
+            recording.startEncoding { message ->
+                messages.add(message)
+                activeLeg?.writeEncoded(message, message.timestampDelta)
+            }
+            val audio = codecDelegate(recording, "audioCodec").value as com.haishinkit.codec.Codec
+            val video = codecDelegate(recording, "videoCodec").value as com.haishinkit.codec.Codec
+            val nativeAudio = audio.codec
+            val nativeVideo = video.codec
+            assertTrue(audio.isRunning.get())
+            assertTrue(video.isRunning.get())
+            repeat(2) { index ->
+                val connection = RtmpConnection()
+                RtmpSocket::class.java.getDeclaredField("socket").apply {
+                    isAccessible = true
+                    set(connection.socket, CapturingSocket())
+                }
+                connection.socket.chunkSizeS = 65536
+                val leg = RtmpStream(RuntimeEnvironment.getApplication(), connection).apply {
+                    externalEncoding = true
+                    readyState = RtmpStream.ReadyState.PUBLISHING
+                }
+                activeLeg = leg
+                try {
+                    val timestamp = (index + 1) * 1_000_000L
+                    val audioBytes = byteArrayOf(0x11, 0x22, 0x33)
+                    val videoBytes = byteArrayOf(0, 0, 0, 1, 0x65, 0x11, 0x22, 0x33)
+                    recording.muxer.onSampleOutput(MediaFormat.MIMETYPE_AUDIO_AAC, 0,
+                        MediaCodec.BufferInfo().apply { set(0, audioBytes.size, timestamp, 0) }, ByteBuffer.wrap(audioBytes))
+                    recording.muxer.onSampleOutput(MediaFormat.MIMETYPE_VIDEO_AVC, 0,
+                        MediaCodec.BufferInfo().apply { set(0, videoBytes.size, timestamp, MediaCodec.BUFFER_FLAG_KEY_FRAME) },
+                        ByteBuffer.wrap(videoBytes))
+                } finally {
+                    activeLeg = null
+                    leg.close()
+                    leg.dispose()
+                }
+                assertTrue(audio.isRunning.get())
+                assertTrue(video.isRunning.get())
+                assertSame(audio, codecDelegate(recording, "audioCodec").value)
+                assertSame(video, codecDelegate(recording, "videoCodec").value)
+                assertSame(nativeAudio, audio.codec)
+                assertSame(nativeVideo, video.codec)
+                assertFalse(codecDelegate(leg, "audioCodec").isInitialized())
+                assertFalse(codecDelegate(leg, "videoCodec").isInitialized())
+            }
+            assertEquals(listOf(8, 9, 8, 9), messages.filter { !it.configuration }.map { it.type })
+        } finally {
+            recording.dispose()
+        }
     }
 
     @Test
