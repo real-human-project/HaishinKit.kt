@@ -20,6 +20,15 @@ interface VideoSource : Source {
      */
     var surface: Surface?
 
+    val usesMonotonicTimestamps: Boolean
+        get() = false
+
+    val requiresFreshVideoFrames: Boolean
+        get() = usesMonotonicTimestamps
+
+    /** Reports render-time fallback; implementations must not block the render looper. */
+    fun onVideoTimestampFallback() {}
+
     /**
      * The resolution of the video frames produced by this source.
      */

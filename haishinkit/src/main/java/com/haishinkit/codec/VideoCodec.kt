@@ -157,6 +157,8 @@ class VideoCodec(
     override var inputMimeType = MediaFormat.MIMETYPE_VIDEO_RAW
     override var outputMimeType = DEFAULT_PROFILE_LEVEL.mime
 
+    private var previousPresentationTimeUs = Long.MIN_VALUE
+
     override var codec: MediaCodec?
         get() = super.codec
         set(value) {
@@ -177,7 +179,6 @@ class VideoCodec(
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
                 setInteger(MediaFormat.KEY_CAPTURE_RATE, frameRate)
-                setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1000000 / frameRate)
                 setInteger(MediaFormat.KEY_CHANNEL_COUNT, 1)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, IFrameInterval)
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
@@ -195,11 +196,33 @@ class VideoCodec(
         }
 
     override fun configure(codec: MediaCodec) {
+        synchronized(this) { previousPresentationTimeUs = Long.MIN_VALUE }
         super.configure(codec)
         if (mode == MODE_ENCODE) {
             pixelTransform.imageExtent = Size(width, height)
             pixelTransform.surface = codec.createInputSurface()
         }
+    }
+
+    override fun onOutputBufferAvailable(
+        codec: MediaCodec,
+        index: Int,
+        info: MediaCodec.BufferInfo,
+    ) {
+        synchronized(this) {
+            if (isRunning.get() && codec === this.codec && mode == MODE_ENCODE && info.size > 0 &&
+                info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
+            ) {
+                if (previousPresentationTimeUs != Long.MIN_VALUE && IFrameInterval > 0 &&
+                    info.presentationTimeUs - previousPresentationTimeUs > IFrameInterval * 1_000_000L &&
+                    info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME == 0
+                ) {
+                    codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+                }
+                previousPresentationTimeUs = info.presentationTimeUs
+            }
+        }
+        super.onOutputBufferAvailable(codec, index, info)
     }
 
     override fun signalInputEndOfStream() {

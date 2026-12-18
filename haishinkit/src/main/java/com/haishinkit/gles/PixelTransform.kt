@@ -20,6 +20,8 @@ import com.haishinkit.screen.Renderer
 import com.haishinkit.screen.Screen
 import com.haishinkit.screen.VideoScreenObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal class PixelTransform(
     override val context: Context,
@@ -106,6 +108,8 @@ internal class PixelTransform(
     private val video: VideoScreenObject by lazy { VideoScreenObject(target = GLES20.GL_TEXTURE_2D) }
     private val renderer: Renderer by lazy { NullRenderer.SHARED }
     private val fpsController: FpsController by lazy { ScheduledFpsController() }
+    private val frameSubmission = FrameSubmission()
+    private val frameLock = ReentrantLock()
 
     override fun startRunning() {
         if (isRunning.get()) return
@@ -124,6 +128,7 @@ internal class PixelTransform(
             video.videoSize = Size(it.bounds.width(), it.bounds.height())
         }
         fpsController.clear()
+        frameSubmission.clear()
         choreographer = Choreographer.getInstance()
     }
 
@@ -132,9 +137,6 @@ internal class PixelTransform(
         if (BuildConfig.DEBUG) {
             Log.d(TAG, "stopRunning()")
         }
-        clearColor(backgroundColor)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        graphicsContext.swapBuffers()
         program = null
         choreographer = null
         shaderLoader.release()
@@ -150,10 +152,17 @@ internal class PixelTransform(
             return
         }
         val screen = screen ?: return
-        var timestamp = frameTimeNanos
-        if (fpsController.advanced(timestamp)) {
-            timestamp = fpsController.timestamp(timestamp)
-            try {
+        if (!fpsController.advanced(frameTimeNanos)) return
+        val source = screen as? com.haishinkit.gles.screen.ThreadScreen
+        try {
+            val timestamp = (source?.frameLock ?: frameLock).withLock {
+                val cameraTimestamp = source?.frameTimestamp ?: frameTimeNanos
+                val timestamp = frameSubmission.timestamp(
+                    if (source?.requiresFreshFrames == true || cameraTimestamp == 0L) cameraTimestamp else frameTimeNanos,
+                    fpsController.timestamp(frameTimeNanos),
+                    source?.usesMonotonicTimestamps ?: false,
+                )
+                if (timestamp == 0L) return
                 clearColor(backgroundColor)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 if (video.videoSize.width != screen.frame.width() || video.videoSize.height != screen.frame.height()) {
@@ -165,12 +174,18 @@ internal class PixelTransform(
                 }
                 program?.use()
                 program?.bind(videoEffect)
-                program?.draw(video)
-                graphicsContext.setPresentationTime(timestamp)
-                graphicsContext.swapBuffers()
-            } catch (e: RuntimeException) {
-                Log.e(TAG, "", e)
+                try {
+                    program?.draw(video)
+                } finally {
+                    // Complete sampling before the producer may overwrite the shared framebuffer.
+                    GLES20.glFinish()
+                }
+                timestamp
             }
+            graphicsContext.setPresentationTime(timestamp)
+            graphicsContext.swapBuffers()
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "", e)
         }
     }
 

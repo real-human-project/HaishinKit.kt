@@ -8,6 +8,34 @@ Build video compositions with [Screen][com.haishinkit.screen.Screen] and its scr
 [StreamSession][com.haishinkit.stream.StreamSession] provides a common publishing and playback
 interface; register a protocol-specific factory before building a session.
 
+## OpenGL capture timestamps
+
+A single source opting into `requiresFreshVideoFrames` submits each camera
+buffer at most once. Multi-track compositions and non-opted-in sources, including
+`MediaProjectionSource`, retain render-rate submissions. A video track without
+a registered texture submits nothing while its source opens.
+
+`usesMonotonicTimestamps` requests capture timestamps roughly in the same time
+base as `SystemClock.uptimeMillis()`, suitable for Android recording A/V sync.
+The first five buffers are eligible for qualification: one must be no newer than
+`System.nanoTime()` and no more than one second older. Submission waits for this
+bounded decision. If none qualifies, that source session logs once, calls
+`onVideoTimestampFallback`, and retains render time for each fresh buffer.
+Unrequested clocks report fallback on their first buffer. This sanity bound
+does not calibrate hardware exposure time. No fallback re-stamps old buffers.
+Presentation times remain strictly increasing across source or clock changes.
+
+The texture callback uses an explicit handler on the registering screen looper.
+The OpenGL screen completes each texture before an encoder samples it and
+completes sampling before overwriting it. A busy encoder makes the compositor
+skip that draw rather than block the camera's texture-latch looper. Video codecs
+do not request automatic previous-frame repetition.
+A resumed inter-frame after a presentation-time gap exceeding the positive
+keyframe interval requests a sync frame, rather than waiting for the next GOP.
+
+OpenGL preview views retain their final picture when rendering stops; stopping
+does not clear the preview surface.
+
 ## Screen snapshot compatibility
 
 [ScreenObjectSnapshot][com.haishinkit.screen.scene.ScreenObjectSnapshot] shares its JSON

@@ -12,6 +12,7 @@ import com.haishinkit.screen.Screen
 import com.haishinkit.screen.ScreenObject
 import com.haishinkit.screen.ScreenObjectContainer
 import java.lang.ref.WeakReference
+import java.util.concurrent.locks.ReentrantLock
 
 internal class ThreadScreen(
     applicationContext: Context,
@@ -20,6 +21,15 @@ internal class ThreadScreen(
         get() {
             return screen.graphicsContext
         }
+
+    val frameLock: ReentrantLock
+        get() = screen.frameLock
+    val frameTimestamp: Long
+        get() = screen.frameTimestamp
+    val usesMonotonicTimestamps: Boolean
+        get() = screen.usesMonotonicTimestamps
+    val requiresFreshFrames: Boolean
+        get() = screen.requiresFreshFrames
 
     override var textureId: Int
         get() = screen.textureId

@@ -17,6 +17,8 @@ import com.haishinkit.screen.VideoScreenObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal class Screen(
     applicationContext: Context,
@@ -24,6 +26,13 @@ internal class Screen(
     Running,
     Choreographer.FrameCallback {
     val graphicsContext: GraphicsContext by lazy { GraphicsContext() }
+    val frameLock = ReentrantLock()
+    var frameTimestamp: Long = 0L
+        private set
+    var usesMonotonicTimestamps: Boolean = false
+        private set
+    var requiresFreshFrames: Boolean = false
+        private set
 
     private var textureIds = intArrayOf(0)
 
@@ -35,8 +44,10 @@ internal class Screen(
     override var frame: Rect
         get() = super.frame
         set(value) {
-            super.frame = value
-            framebuffer.bounds = value
+            frameLock.withLock {
+                super.frame = value
+                framebuffer.bounds = value
+            }
         }
 
     override val isRunning: AtomicBoolean = AtomicBoolean(false)
@@ -50,10 +61,12 @@ internal class Screen(
             field?.postFrameCallback(this)
         }
     private var videoTextureRegistry: VideoTextureRegistry = VideoTextureRegistry()
+    private val videoTracks = mutableSetOf<VideoScreenObject>()
 
     override fun bind(screenObject: ScreenObject) {
         when (screenObject) {
             is VideoScreenObject -> {
+                videoTracks.add(screenObject)
                 val track = screenObject.track
                 videoTextureRegistry.get(track)?.let { texture ->
                     screenObject.textureId = texture.id
@@ -72,6 +85,7 @@ internal class Screen(
     override fun unbind(screenObject: ScreenObject) {
         when (screenObject) {
             is VideoScreenObject -> {
+                videoTracks.remove(screenObject)
                 screenObject.textureId = 0
             }
 
@@ -144,9 +158,11 @@ internal class Screen(
         if (!isRunning.get()) return
         isRunning.set(false)
         choreographer = null
-        framebuffer.release()
-        renderer.release()
-        graphicsContext.close()
+        frameLock.withLock {
+            framebuffer.release()
+            renderer.release()
+            graphicsContext.close()
+        }
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -160,22 +176,32 @@ internal class Screen(
         if (!framebuffer.isEnabled) return
 
         layout(renderer)
-        framebuffer.render {
-            GLES20.glClearColor(
-                (Color.red(backgroundColor) / 255).toFloat(),
-                (Color.green(backgroundColor) / 255).toFloat(),
-                (Color.blue(backgroundColor) / 255).toFloat(),
-                0f,
-            )
-            GLES20.glEnable(GLES20.GL_BLEND)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            draw(renderer)
-            GLES20.glDisable(GLES20.GL_BLEND)
-        }
+        // The camera callback shares this looper, so a busy consumer must never block it.
+        if (!frameLock.tryLock()) return
+        try {
+            framebuffer.render {
+                GLES20.glClearColor(
+                    (Color.red(backgroundColor) / 255).toFloat(),
+                    (Color.green(backgroundColor) / 255).toFloat(),
+                    (Color.blue(backgroundColor) / 255).toFloat(),
+                    0f,
+                )
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                draw(renderer)
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
 
-        GLES20.glFlush()
-        Utils.checkGlError("glFlush")
+            // Finish the producer before another context samples this texture under frameLock.
+            GLES20.glFinish()
+            Utils.checkGlError("glFinish")
+            frameTimestamp = videoTextureRegistry.frameTimestamp(frameTimeNanos, videoTracks.isNotEmpty())
+            usesMonotonicTimestamps = videoTextureRegistry.usesMonotonicTimestamps
+            requiresFreshFrames = videoTextureRegistry.requiresFreshFrames
+        } finally {
+            frameLock.unlock()
+        }
     }
 
     companion object {
