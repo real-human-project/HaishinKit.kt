@@ -121,14 +121,51 @@ class AudioRecordSourceTest {
         recorder.timestampNanos += 200000000L
         assertEquals(9021333L, source.read(0).timestamp)
         recorder.timestampResult = AudioRecord.SUCCESS
+        recorder.timestampFrame += 144000
+        recorder.timestampNanos += 3000000000L
         assertEquals(9242666L, source.read(0).timestamp)
     }
 
     @Test
-    fun observedForwardClockChangesRemainGaps() {
+    fun sustainedForwardClockChangesRemainGapsAfterTheObservationWindow() {
         assertEquals(9000000L, source.read(0).timestamp)
-        recorder.timestampNanos += 200000000L
+        recorder.timestampFrame += 144000
+        recorder.timestampNanos += 3200000000L
         assertEquals(9221333L, source.read(0).timestamp)
+    }
+
+    @Test
+    fun earlierCaptureMappingDiscardsExactlyTheOverlappingFrames() {
+        assertEquals(9000000L, source.read(0).timestamp)
+        recorder.timestampNanos -= 120000000L
+        repeat(5) {
+            assertEquals(0, source.read(0).payload!!.remaining())
+        }
+        val realigned = source.read(0)
+        assertEquals(9021333L, realigned.timestamp)
+        assertEquals(1280, realigned.payload!!.position())
+        assertEquals(768, realigned.payload!!.remaining())
+        assertEquals(9029333L, source.read(0).timestamp)
+    }
+
+    @Test
+    fun stereoRealignmentDiscardsWholeInterleavedFrames() {
+        source =
+            AudioRecordSource(RuntimeEnvironment.getApplication()).apply {
+                sampleRate = 48000
+                channel = AudioFormat.CHANNEL_IN_STEREO
+                minBufferSize = 4096
+            }
+        recorder = Shadow.extract(source.audioRecord)
+        source.read(0)
+        recorder.timestampNanos -= 15000000L
+        assertEquals(0, source.read(0).payload!!.remaining())
+        source.isMuted = true
+        val realigned = source.read(0)
+        assertEquals(9010666L, realigned.timestamp)
+        assertEquals(832, realigned.payload!!.position())
+        assertEquals(1216, realigned.payload!!.remaining())
+        assertArrayEquals(ByteArray(1216), bytes(realigned.payload!!))
     }
 
     @Test

@@ -127,9 +127,10 @@ class AudioRecordSource(
     }
 
     /**
-     * Returns only the PCM bytes supplied by AudioRecord. A zero-byte read has an empty payload;
-     * a negative read has a null payload and logs changes in the error code. Neither advances the
-     * clock. Read errors do not trigger automatic recorder recovery.
+     * Returns the PCM bytes supplied by AudioRecord, excluding leading frames that overlap
+     * already presented audio after a capture-clock correction. A fully discarded or zero-byte
+     * read has an empty payload; a negative read has a null payload and logs error transitions.
+     * Zero-byte and negative reads do not advance the clock or trigger recorder recovery.
      */
     override fun read(track: Int): MediaBuffer {
         byteBuffer.clear()
@@ -156,8 +157,9 @@ class AudioRecordSource(
                 clock.update(audioTimestamp.framePosition, audioTimestamp.nanoTime, sampleRate)
             }
             timestamp = clock.timestamp(result / (record.channelCount * 2), sampleRate, readCompletionNanos)
+            byteBuffer.position(clock.discardedFrames * record.channelCount * 2)
             if (isMuted) {
-                for (index in 0 until result) {
+                for (index in byteBuffer.position() until result) {
                     byteBuffer.put(index, 0)
                 }
             }
